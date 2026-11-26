@@ -2,7 +2,8 @@
 # MiniMax-H3 text-to-audio-video Projected DMD on the public H3, with the recipe of the PDMD reference run
 # (https://github.com/ZeamoxWang/pdmd, training/configs/pdmd_4nfe_544p.json): 4-step deterministic Euler student
 # on the unshifted grid [1, .75, .5, .25, 0], two rank-128 LoRAs (student and fake score) on one frozen base,
-# 5 fake-score updates per student update, global batch 16, constant learning rates.
+# 5 fake-score updates per student update, global batch 16, constant learning rates. The LoRAs keep fp32 masters and
+# compute in the activation dtype, as PDMD's do.
 #
 # MODEL_PATH: MiniMaxAI/MiniMax-H3 at 42ed227ee7df40d41602854ae760620d6eb651fe, holding FL2VA/ and the Diffusers
 #   transformer/ (the same weights as FL2VA/transformer, which PDMD trains, under Diffusers names).
@@ -66,6 +67,7 @@ python3 -m verl_omni.trainer.main_diffusion_v1 \
     actor_rollout_ref.model.lora_rank=128 \
     actor_rollout_ref.model.lora_alpha=128 \
     actor_rollout_ref.model.lora_init_weights=true \
+    actor_rollout_ref.model.lora_dtype=fp32 \
     actor_rollout_ref.model.policy_state_adapters='["default","fake_score"]' \
     actor_rollout_ref.model.target_modules="$h3_lora_targets" \
     actor_rollout_ref.model.fsdp_layer_prefixes="['transformer_blocks.','token_refiner.refiner_blocks.']" \

@@ -60,12 +60,24 @@ def cast_adapter_params_to_base(module: torch.nn.Module) -> None:
                     )
 
 
+class _ActivationDtypeLinear(torch.nn.Linear):
+    """Linear that casts its weight to the input's dtype: master weights keep their dtype and gradients."""
+
+    def forward(self, input: torch.Tensor) -> torch.Tensor:
+        bias = None if self.bias is None else self.bias.to(input.dtype)
+        return torch.nn.functional.linear(input, self.weight.to(input.dtype), bias)
+
+
 def apply_lora_dtype(module: torch.nn.Module, target_dtype: torch.dtype) -> None:
-    """Cast every LoRA adapter parameter to ``target_dtype`` and pin adapter inputs.
+    """Cast every LoRA adapter parameter to ``target_dtype``; Linear adapters compute in their input's dtype.
 
     Covers inactive adapters too: peft marks only the active adapter trainable,
     so a requires_grad-filtered cast leaves "old" policy adapters in the base
     dtype and mixes dtypes inside FSDP wrapping units and optimizer states.
+    FSDP casts parameters to ``param_dtype`` only when it is set; with
+    ``param_dtype=None`` (declared fp32 islands) the adapters stay in
+    ``target_dtype``, so each Linear adapter casts its weight to its input's
+    dtype (DoRA's too).
     """
     from peft.tuners.tuners_utils import BaseTunerLayer
 
@@ -75,6 +87,12 @@ def apply_lora_dtype(module: torch.nn.Module, target_dtype: torch.dtype) -> None
     for submodule in module.modules():
         if isinstance(submodule, BaseTunerLayer):
             submodule.cast_input_dtype_enabled = False
+            for attr in ("lora_A", "lora_B"):
+                container = getattr(submodule, attr, None)
+                if isinstance(container, torch.nn.ModuleDict):
+                    for layer in container.values():
+                        if type(layer) is torch.nn.Linear:
+                            layer.__class__ = _ActivationDtypeLinear
 
 
 def adapter_parameters(module: torch.nn.Module, adapter_name: str) -> list[torch.nn.Parameter]:

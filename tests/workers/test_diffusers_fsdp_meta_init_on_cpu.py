@@ -214,3 +214,36 @@ def test_lora_dtype_casts_every_adapter_including_inactive_policy_states():
         for submodule in module.modules()
         if isinstance(submodule, BaseTunerLayer)
     )
+
+
+def test_lora_dtype_adapters_compute_in_the_activation_dtype():
+    """fp32 adapters on a bf16 base run in bf16 and keep fp32 gradients.
+
+    FSDP2 leaves the adapters in fp32 when ``param_dtype`` is None (declared fp32
+    islands), while the activations stay bf16.
+    """
+    from peft import LoraConfig, inject_adapter_in_model
+
+    from verl_omni.workers.engine.lora_adapter_mixin import apply_lora_dtype
+
+    torch.manual_seed(0)
+    lora = LoraConfig(r=4, lora_alpha=8, init_lora_weights=False, target_modules=["0"])
+    module = inject_adapter_in_model(lora, torch.nn.Sequential(torch.nn.Linear(8, 6)).to(torch.bfloat16))
+    apply_lora_dtype(module, torch.float32)
+    layer = module[0]
+    lora_a, lora_b = layer.lora_A["default"].weight, layer.lora_B["default"].weight
+    hidden_states = torch.randn(3, 8, dtype=torch.bfloat16)
+    adapter_output_dtypes = []
+    for adapter_linear in (layer.lora_A["default"], layer.lora_B["default"]):
+        adapter_linear.register_forward_hook(lambda _, __, out: adapter_output_dtypes.append(out.dtype))
+
+    output = module(hidden_states)
+
+    assert adapter_output_dtypes == [torch.bfloat16, torch.bfloat16]  # peft casts the sum back, so check each adapter
+    lora_delta = (hidden_states @ lora_a.to(torch.bfloat16).T) @ lora_b.to(torch.bfloat16).T
+    expected = layer.base_layer(hidden_states) + lora_delta * layer.scaling["default"]
+    assert output.dtype == torch.bfloat16
+    torch.testing.assert_close(output, expected)
+    output.float().sum().backward()
+    assert lora_a.grad.dtype == torch.float32
+    assert lora_b.grad.dtype == torch.float32
