@@ -96,6 +96,20 @@ class MiniMaxH3DMD2(DiffusionModelBase):
     """
 
     @classmethod
+    def preserve_fp32_modules(cls) -> bool:
+        """Run every DiT parameter in ``model_dtype``, as the PDMD reference casts its DiT
+        (https://github.com/ZeamoxWang/pdmd at 6b6e106, ``src/pdmd/loading.py``)."""
+        return False
+
+    @classmethod
+    def keep_input_and_buffer_dtypes(cls) -> bool:
+        """Keep RoPE's fp32 ``inv_freq`` and the float64 ``position_ids``: bf16 rounds the rotary positions.
+
+        H3's forward casts its latents, text and time embedding to each layer's dtype itself.
+        """
+        return True
+
+    @classmethod
     def dmd_condition(cls, micro_batch: TensorDict) -> H3TextCondition:
         """Read each row's prompt embeddings and token tags, cut to its prompt length.
 

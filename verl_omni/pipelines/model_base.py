@@ -184,6 +184,18 @@ class DiffusionModelBase(ABC):
         return True
 
     @classmethod
+    def keep_input_and_buffer_dtypes(cls) -> bool:
+        """Whether a uniform ``model_dtype`` leaves buffers and FSDP2 forward inputs in their own dtype.
+
+        Return ``True`` for a model that casts each input to its layer's dtype itself and computes
+        positions from fp32 buffers. It sets both: the load-time cast converts parameters only, and
+        FSDP2 gets ``cast_forward_inputs=False``; the engine refuses it under FSDP1. It changes no
+        dtype where declared fp32 islands are preserved (``preserve_fp32_modules()`` ``True`` on a
+        module with ``_keep_in_fp32_modules``).
+        """
+        return False
+
+    @classmethod
     def get_fsdp_ignored_module_names(cls, model_config) -> list[str]:
         """Submodule name components to leave unsharded under FSDP2 (default: none).
 

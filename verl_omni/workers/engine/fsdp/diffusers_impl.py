@@ -86,6 +86,7 @@ def _cast_loaded_diffusers_module(
     torch_dtype: torch.dtype,
     *,
     preserve_fp32_modules: bool = True,
+    cast_buffers: bool = True,
 ) -> None:
     """Cast to ``torch_dtype`` while preserving diffusers-declared fp32 islands.
 
@@ -93,6 +94,7 @@ def _cast_loaded_diffusers_module(
     ``_keep_in_fp32_modules`` entries. Modules built via ``from_config`` start in
     fp32, so they must land on the same mixed layout — otherwise FSDP2 shards
     differ between rank 0 and meta-initialized ranks and collectives mismatch.
+    Without preserved islands, ``cast_buffers=False`` casts parameters only.
     """
     keep_in_fp32 = getattr(module, "_keep_in_fp32_modules", None)
     if isinstance(keep_in_fp32, str):
@@ -108,7 +110,12 @@ def _cast_loaded_diffusers_module(
             if tensor.is_floating_point() and not any(part in name.split(".") for part in keep_in_fp32):
                 tensor.data = tensor.data.to(torch_dtype)
         return
-    module.to(torch_dtype)
+    if cast_buffers:
+        module.to(torch_dtype)
+        return
+    for parameter in module.parameters():
+        if parameter.is_floating_point():
+            parameter.data = parameter.data.to(torch_dtype)
 
 
 def _fsdp_param_dtype(
@@ -338,6 +345,7 @@ class DiffusersFSDPEngine(LoRAAdapterMixin, BaseEngine, ABC):
                 module,
                 torch_dtype,
                 preserve_fp32_modules=model_cls.preserve_fp32_modules(),
+                cast_buffers=not model_cls.keep_input_and_buffer_dtypes(),
             )
 
             if self.model_config.enable_gradient_checkpointing:
@@ -379,9 +387,14 @@ class DiffusersFSDPEngine(LoRAAdapterMixin, BaseEngine, ABC):
                 f"{type(self).__name__}: FSDP2-ignored module names require strategy=fsdp2, "
                 f"got {self.engine_config.strategy!r}."
             )
+        if model_cls.keep_input_and_buffer_dtypes() and self.engine_config.strategy != "fsdp2":
+            raise NotImplementedError(
+                f"{model_cls.__name__} keeps its forward input dtypes, which FSDP1 mixed precision casts; "
+                "use strategy=fsdp2."
+            )
 
-        # None preserves declared fp32 islands; a real dtype lets FSDP cast
-        # forward inputs and flatten parameters using the configured dtype.
+        # None preserves declared fp32 islands; a real dtype lets FSDP flatten parameters in the
+        # configured dtype and cast forward inputs, unless the adapter keeps their dtypes.
         param_dtype = _fsdp_param_dtype(
             module,
             param_dtype,
@@ -432,7 +445,9 @@ class DiffusersFSDPEngine(LoRAAdapterMixin, BaseEngine, ABC):
             # - ref: CPUOffloadPolicy(pin_memory=True)
             assert CPUOffloadPolicy is not None, "PyTorch version >= 2.4 is required for using fully_shard API (FSDP2)"
             mp_policy = MixedPrecisionPolicy(
-                param_dtype=param_dtype, reduce_dtype=reduce_dtype, cast_forward_inputs=True
+                param_dtype=param_dtype,
+                reduce_dtype=reduce_dtype,
+                cast_forward_inputs=not model_cls.keep_input_and_buffer_dtypes(),
             )
             offload_policy = None
             if self.engine_config.offload_policy or self.engine_config.forward_only:
