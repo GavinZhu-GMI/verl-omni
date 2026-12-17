@@ -19,11 +19,13 @@ import time
 import uuid
 from abc import ABC, abstractmethod
 from collections import Counter, defaultdict
+from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from functools import cached_property
-from numbers import Integral
+from numbers import Integral, Real
 from pprint import pprint
+from typing import Any
 
 import numpy as np
 import ray
@@ -174,6 +176,59 @@ def mark_latest_checkpoint(trainer_config, step: int) -> None:
         latest.write(str(step))
 
 
+def save_actor_checkpoint(worker_group, trainer_config, step: int) -> None:
+    """Save the actor workers' checkpoint under ``global_step_<step>/actor`` and mark it the latest."""
+    local, remote = actor_checkpoint_paths(trainer_config, step)
+    worker_group.save_checkpoint(local, remote, step, max_ckpt_to_keep=trainer_config.max_actor_ckpt_to_keep)
+    mark_latest_checkpoint(trainer_config, step)
+
+
+def build_actor_worker_group(config, **worker_kwargs) -> RayWorkerGroup:
+    """One actor worker per GPU of ``trainer.nnodes`` x ``trainer.n_gpus_per_node``, with no rollout or reference
+    worker; ``worker_kwargs`` go to each worker's constructor."""
+    trainer = config.trainer
+    pool_manager = ResourcePoolManager(
+        resource_pool_spec={"global_pool": [trainer.n_gpus_per_node] * trainer.nnodes},
+        mapping={Role.Actor: "global_pool"},
+    )
+    pool_manager.create_resource_pool()
+    worker_cls = RayClassWithInitArgs(
+        cls=ray.remote(ActorRolloutRefWorker), config=config.actor_rollout_ref, role="actor", **worker_kwargs
+    )
+    worker_group = RayWorkerGroup(
+        resource_pool=pool_manager.get_resource_pool(Role.Actor),
+        ray_cls_with_init=worker_cls,
+        device_name=trainer.device,
+    )
+    worker_group.init_model()
+    return worker_group
+
+
+def build_tracking(config) -> Tracking:
+    """The per-step metric log of ``trainer.project_name`` and ``trainer.experiment_name``."""
+    return Tracking(
+        project_name=config.trainer.project_name,
+        experiment_name=config.trainer.experiment_name,
+        default_backend=config.trainer.logger,
+        config=OmegaConf.to_container(config, resolve=True),
+    )
+
+
+def endless_batches(loader: Iterable) -> Iterator:
+    """Yield ``loader``'s batches without end, iterating it again whenever it stops.
+
+    Raises:
+        ValueError: ``loader`` yields no batch.
+    """
+    while True:
+        empty = True
+        for batch in loader:
+            empty = False
+            yield batch
+        if empty:
+            raise ValueError("train_dataloader yields no batch")
+
+
 def resume_point(folder: str) -> tuple[int, str]:
     """The step of a ``global_step_<n>`` checkpoint folder, and its actor folder."""
     return int(folder.split("global_step_")[-1]), os.path.join(folder, "actor")
@@ -198,6 +253,22 @@ def resolve_resume_folder(trainer_config) -> str | None:
         f"Unknown trainer.resume_mode={trainer_config.resume_mode!r}. "
         "Available options: ['disable', 'auto', 'resume_path']."
     )
+
+
+def nonfinite_metrics(metrics: dict[str, Any]) -> dict[str, Any]:
+    """Return the metrics holding a nonfinite number; each value is a number or a list of numbers.
+
+    Raises:
+        TypeError: A value is neither, so its finiteness cannot be checked.
+    """
+    nonfinite = {}
+    for key, values in metrics.items():
+        for value in values if isinstance(values, list) else [values]:
+            if isinstance(value, bool) or not isinstance(value, Real):
+                raise TypeError(f"Metric {key!r} holds a {type(value).__name__}; expected numbers")
+            if not math.isfinite(value):
+                nonfinite[key] = values
+    return nonfinite
 
 
 def get_diffusion_trainer_cls(name: str):
@@ -230,6 +301,8 @@ class PolicyGradientDiffusionTrainerV1(ABC):
     ``DataProto`` compute contract. Subclasses only define mode-specific hooks
     (when rollout replicas sleep, abort, resume, or receive updated weights).
     """
+
+    needs_agent_loop = True  # the runner builds the agent loop that fit() rolls out through
 
     def __init__(self, config):
         self.config = config

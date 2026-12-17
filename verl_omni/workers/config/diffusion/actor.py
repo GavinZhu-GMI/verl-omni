@@ -56,11 +56,14 @@ class DiffusionLossConfig(BaseConfig):
     dgpo_clip_range: float = 0.01
     awm_clip_range: float = 1e-4
     awm_kl_coef: float = 0.1
-    # OmniNFT-only modality weights and reference regularization coefficients.
+    # OmniNFT modality weights; sft_flow reads audio_weight as DiffSynth-Studio's audio_loss_weight.
     video_weight: float = 1.0
     audio_weight: float = 1.0
+    # OmniNFT reference regularization coefficients.
     video_ref_kl_coef: float = 0.0
     audio_ref_kl_coef: float = 0.0
+    # sft_flow guidance scale s (DiffSynth-Studio's training_cfg_scale); s > 1 trains on the CFG-decomposed prediction
+    sft_guidance_scale: float = 1.0
 
     def __post_init__(self):
         """Validate diffusion loss configuration."""
@@ -79,6 +82,7 @@ class DiffusionLossConfig(BaseConfig):
             "dual_grpo",
             "distill_kl",
             "distill_fm_mse",
+            "sft_flow",
         ]
         if self.loss_mode not in valid_modes:
             raise ValueError(f"Invalid diffusion loss_mode: {self.loss_mode}. Must be one of {valid_modes}")
@@ -103,6 +107,8 @@ class DiffusionLossConfig(BaseConfig):
             raise ValueError(f"awm_clip_range must be non-negative, got {self.awm_clip_range}.")
         if self.awm_kl_coef < 0:
             raise ValueError(f"awm_kl_coef must be non-negative, got {self.awm_kl_coef}.")
+        if not math.isfinite(self.sft_guidance_scale) or self.sft_guidance_scale < 1:
+            raise ValueError(f"sft_guidance_scale must be finite and at least 1, got {self.sft_guidance_scale}.")
 
 
 @dataclass

@@ -27,6 +27,7 @@ from verl_omni.trainer.diffusion.v1.trainer_distribution_matching import Distrib
 from verl_omni.trainer.diffusion.v1.trainer_separate_async import (
     PolicyGradientDiffusionTrainerV1SeparateAsync,
 )
+from verl_omni.trainer.diffusion.v1.trainer_supervised import SupervisedDiffusionTrainerV1
 from verl_omni.trainer.diffusion.v1.trainer_sync import PolicyGradientDiffusionTrainerV1Sync
 
 __all__ = [
@@ -35,6 +36,7 @@ __all__ = [
     "PolicyGradientDiffusionTrainerV1",
     "PolicyGradientDiffusionTrainerV1SeparateAsync",
     "PolicyGradientDiffusionTrainerV1Sync",
+    "SupervisedDiffusionTrainerV1",
     "get_diffusion_trainer_cls",
     "register_diffusion_trainer",
     "diffusion_tq_batch_to_dataproto",

@@ -89,7 +89,7 @@ diffusion_loss:
   # OmniNFT video loss weight
   video_weight: 1.0
 
-  # OmniNFT audio loss weight
+  # OmniNFT audio loss weight; sft_flow's audio loss weight
   audio_weight: 1.0
 
   # OmniNFT video prediction-space reference MSE coefficient
@@ -97,6 +97,9 @@ diffusion_loss:
 
   # OmniNFT audio prediction-space reference MSE coefficient
   audio_ref_kl_coef: 0.0
+
+  # sft_flow guidance scale s; s > 1 trains on (pred + (s - 1) * uncond) / s
+  sft_guidance_scale: 1.0
 
 # Rollout Correction config.  Fields mirror RolloutCorrectionConfig.
 # rollout_is defaults to null (off); override for IS diagnostics.

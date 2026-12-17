@@ -21,6 +21,7 @@ from .diffusers_impl import (  # noqa: F401
 )
 from .dmd_impl import DMDDiffusersFSDPEngine  # noqa: F401
 from .omni_impl import OmniFSDPEngine  # noqa: F401
+from .sft_impl import SFTDiffusersFSDPEngine  # noqa: F401
 
 # TODO(andy): unify DPO and NFT engines later.
 __all__ = [
@@ -32,4 +33,5 @@ __all__ = [
     "DiffusersFSDPEngine",
     "DMDDiffusersFSDPEngine",
     "OmniFSDPEngine",
+    "SFTDiffusersFSDPEngine",
 ]

@@ -13,48 +13,31 @@
 # limitations under the License.
 """The v1 ``distribution_matching`` trainer: DMD2 critic and student updates, one update per global step."""
 
-import math
 from collections.abc import Iterator
-from numbers import Real
 from typing import Any
 
-import ray
 from omegaconf import OmegaConf
 from tensordict import TensorDict
-from verl.single_controller.ray import RayClassWithInitArgs, RayWorkerGroup, ResourcePoolManager
-from verl.trainer.ppo.utils import Role
+from verl.single_controller.ray import RayWorkerGroup
 from verl.utils import tensordict_utils as tu
 from verl.utils.config import omega_conf_to_dataclass
 from verl.utils.metric import reduce_metrics
 from verl.utils.tracking import Tracking
 
 from verl_omni.trainer.diffusion.v1.trainer_base import (
-    actor_checkpoint_paths,
-    mark_latest_checkpoint,
+    build_actor_worker_group,
+    build_tracking,
+    endless_batches,
+    nonfinite_metrics,
     register_diffusion_trainer,
     resolve_resume_folder,
     resume_point,
+    save_actor_checkpoint,
 )
 from verl_omni.utils.dataset.prompt_cache_dataset import PromptCacheDataset, PromptCacheLoader
 from verl_omni.utils.dataset.prompt_stream import PromptStream
 from verl_omni.workers.config import DiffusionDMDConfig
-from verl_omni.workers.engine_workers import DMD_MODEL_TYPE, ActorRolloutRefWorker
-
-
-def _nonfinite_metrics(metrics: dict[str, Any]) -> dict[str, Any]:
-    """Return the metrics holding a nonfinite number; each value is a number or a list of numbers.
-
-    Raises:
-        TypeError: A value is neither, so its finiteness cannot be checked.
-    """
-    nonfinite = {}
-    for key, values in metrics.items():
-        for value in values if isinstance(values, list) else [values]:
-            if isinstance(value, bool) or not isinstance(value, Real):
-                raise TypeError(f"Metric {key!r} holds a {type(value).__name__}; expected numbers")
-            if not math.isfinite(value):
-                nonfinite[key] = values
-    return nonfinite
+from verl_omni.workers.engine_workers import DMD_MODEL_TYPE
 
 
 def check_dmd_update_config(config) -> None:
@@ -100,6 +83,8 @@ class DistributionMatchingDiffusionTrainerV1:
     the engine has skipped that optimizer step, so counting it would break the critic-to-student ratio.
     """
 
+    needs_agent_loop = False  # the DMD engine samples the student itself: no rollout server, no agent loop
+
     actor_rollout_wg: Any  # the worker group of the DMD engine, built by init()
     train_dataloader: PromptCacheLoader  # prompt batches, one per critic update, built by init()
     logger: Any  # the per-step metric log, built by init()
@@ -124,12 +109,7 @@ class DistributionMatchingDiffusionTrainerV1:
 
         The step is the whole trainer state: the prompt stream and every random draw are keyed by update.
         """
-        trainer = self.config.trainer
-        local, remote = actor_checkpoint_paths(trainer, self.global_steps)
-        self.actor_rollout_wg.save_checkpoint(
-            local, remote, self.global_steps, max_ckpt_to_keep=trainer.max_actor_ckpt_to_keep
-        )
-        mark_latest_checkpoint(trainer, self.global_steps)
+        save_actor_checkpoint(self.actor_rollout_wg, self.config.trainer, self.global_steps)
 
     def _load_checkpoint(self) -> None:
         """Resume at the step of the checkpoint ``trainer.resume_mode`` names, if any.
@@ -197,46 +177,14 @@ class DistributionMatchingDiffusionTrainerV1:
 
     def _build_worker_group(self) -> RayWorkerGroup:
         """One actor worker per GPU, each holding the DMD engine; no rollout or reference worker."""
-        trainer = self.config.trainer
-        pool_manager = ResourcePoolManager(
-            resource_pool_spec={"global_pool": [trainer.n_gpus_per_node] * trainer.nnodes},
-            mapping={Role.Actor: "global_pool"},
-        )
-        pool_manager.create_resource_pool()
-        worker_cls = RayClassWithInitArgs(
-            cls=ray.remote(ActorRolloutRefWorker),
-            config=self.config.actor_rollout_ref,
-            role="actor",
-            dmd_config=self.config.dmd,
-        )
-        worker_group = RayWorkerGroup(
-            resource_pool=pool_manager.get_resource_pool(Role.Actor),
-            ray_cls_with_init=worker_cls,
-            device_name=trainer.device,
-        )
-        worker_group.init_model()
-        return worker_group
+        return build_actor_worker_group(self.config, dmd_config=self.config.dmd)
 
     def _build_logger(self) -> Tracking:
-        return Tracking(
-            project_name=self.config.trainer.project_name,
-            experiment_name=self.config.trainer.experiment_name,
-            default_backend=self.config.trainer.logger,
-            config=OmegaConf.to_container(self.config, resolve=True),
-        )
+        return build_tracking(self.config)
 
     def _prompt_batches(self) -> Iterator[TensorDict]:
-        """Yield prompt batches without end, iterating ``train_dataloader`` again whenever it stops.
-
-        ``PromptCacheLoader`` never stops and crosses epochs itself; a finite loader is iterated again.
-        """
-        while True:
-            empty = True
-            for batch in self.train_dataloader:
-                empty = False
-                yield batch
-            if empty:
-                raise ValueError("train_dataloader yields no prompt batch")
+        """Yield prompt batches without end; ``PromptCacheLoader`` crosses epochs itself, a finite loader restarts."""
+        return endless_batches(self.train_dataloader)
 
     def fit(self):
         """Train until ``total_training_steps`` updates have run."""
@@ -263,7 +211,7 @@ class DistributionMatchingDiffusionTrainerV1:
             )
             output = self.actor_rollout_wg.update_actor(batch)
             metrics = tu.get(output, "metrics")
-            nonfinite = _nonfinite_metrics(metrics)
+            nonfinite = nonfinite_metrics(metrics)
             self.logger.log(
                 data={**reduce_metrics(metrics), "dmd/student_step": float(stage == "student")}, step=self.global_steps
             )

@@ -1,6 +1,6 @@
 # Diffusion V1 training
 
-Last updated: 11/03/2026
+Last updated: 12/17/2026
 
 This guide runs the diffusion V1 trainer in synchronous or separate-asynchronous
 mode using the provided Stable Diffusion 3.5 Medium FlowGRPO OCR recipes.
@@ -474,7 +474,8 @@ setup and requires TransferQueue >= 0.1.11 for async checkpoint resume.
 
 - `trainer.use_v1` (default `true` since v0.3.0) selects the V1 trainer; setting
   it to `false` explicitly selects the deprecated legacy v0 trainer.
-- `trainer.v1.trainer_mode` selects `sync` or `separate_async`.
+- `trainer.v1.trainer_mode` selects `sync` or `separate_async`; `distribution_matching`
+  (DMD) and `supervised` (SFT on cached latents) run without an agent loop.
 - `trainer.v1.separate_async.parameter_sync_step` controls the number of local
   actor updates per rollout-weight synchronization cycle.
 - `trainer.v1.separate_async.hybrid_rollout.enable_switch` lends the colocated

@@ -76,6 +76,7 @@ from verl_omni.workers.config import (
 from verl_omni.workers.config.diffusion import DiffusionDistillationTeacherModelConfig
 from verl_omni.workers.config.omni.distillation import HIDDEN_STATE_LOSS_MODES
 from verl_omni.workers.engine.fsdp.dmd_impl import DMD_MODEL_TYPE
+from verl_omni.workers.engine.fsdp.sft_impl import SFT_MODEL_TYPE
 from verl_omni.workers.lora_sync import SyncExport, resolve_lora_sync_plan
 from verl_omni.workers.rollout.base import get_rollout_sequence_parallel_size
 from verl_omni.workers.rollout.vllm_rollout.zmq_utils import make_update_zmq_handle, make_update_zmq_id
@@ -91,6 +92,7 @@ DIFFUSION_MODEL_TYPES = (
     "diffusion_dpo_model",
     "diffusion_nft_model",
     DMD_MODEL_TYPE,
+    SFT_MODEL_TYPE,
 )
 
 

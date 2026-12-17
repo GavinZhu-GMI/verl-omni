@@ -2311,6 +2311,82 @@ class DistillFlowMatchingMSELoss(DiffusionLossFn):
         return DiffusionLossResult(loss=distill_loss, metrics=metrics)
 
 
+@register_diffusion_loss("sft_flow")
+class SFTFlowLoss(DiffusionLossFn):
+    """Flow-matching SFT loss, with DiffSynth-Studio's guidance-aware form for a CFG-distilled base.
+
+    At guidance scale ``s > 1`` the trained prediction is ``(pred + (s - 1) * u) / s``, with ``u`` the no-grad
+    prediction under the uncond prompt; at ``s = 1`` it is ``pred``. Each modality's loss is ``w(t) * MSE`` in FP32,
+    audio scaled by ``audio_weight``; a batch averages its samples. It is adapted from DiffSynth-Studio's
+    ``FlowMatchSFTMiniMaxH3AudioVideoLoss`` (https://github.com/modelscope/DiffSynth-Studio at 974cfa37,
+    ``diffsynth/diffusion/loss.py``).
+
+    ``model_output`` holds ``prediction`` and, at ``s > 1``, ``uncond_prediction``: ``{"video", "audio"}`` dicts of
+    ``(B, ...)`` tensors. ``data`` holds ``video_target`` and ``audio_target`` (``noise - x0``), ``time_weight``
+    ``(B,)`` and the non-tensor ``sft_guidance_scale``.
+    """
+
+    required_model_output_keys = ("prediction",)
+    required_data_keys = ("video_target", "audio_target", "time_weight")
+
+    @classmethod
+    def compute_loss(
+        cls,
+        *,
+        prediction: dict[str, torch.Tensor],
+        target: dict[str, torch.Tensor],
+        time_weight: torch.Tensor,
+        guidance_scale: float,
+        modality_weights: dict[str, float],
+        uncond_prediction: Optional[dict[str, torch.Tensor]] = None,
+    ) -> tuple[torch.Tensor, dict[str, Any]]:
+        """Return the batch mean of each sample's weighted sum of modality losses, and per-modality metrics.
+
+        Raises:
+            ValueError: ``guidance_scale`` is below 1, or ``uncond_prediction`` is given at ``s = 1`` or missing at
+                ``s > 1``.
+        """
+        if guidance_scale < 1:
+            raise ValueError(f"sft_guidance_scale must be at least 1, got {guidance_scale}.")
+        if (uncond_prediction is not None) != (guidance_scale > 1):
+            raise ValueError(
+                f"sft_flow needs uncond_prediction exactly when sft_guidance_scale > 1; got scale {guidance_scale} "
+                f"{'with' if uncond_prediction is not None else 'without'} uncond_prediction."
+            )
+        weight = time_weight.float()
+        total = weight.new_zeros(weight.shape)
+        metrics = {}
+        for name, modality_weight in modality_weights.items():
+            trained = prediction[name]
+            if uncond_prediction is not None:
+                trained = (trained + (guidance_scale - 1.0) * uncond_prediction[name].detach()) / guidance_scale
+            error = (trained.float() - target[name].float()).square()
+            mse = error.reshape(error.shape[0], -1).mean(dim=1)  # [B]
+            total = total + weight * mse * modality_weight
+            metrics[f"sft/{name}_mse"] = mse.detach().mean()
+        return total.mean(), metrics
+
+    def __call__(
+        self,
+        *,
+        config: DiffusionActorConfig,
+        model_output: dict[str, Any],
+        data: TensorDict,
+    ) -> DiffusionLossResult:
+        guidance_scale = tu.get_non_tensor_data(data, "sft_guidance_scale", default=None)
+        if guidance_scale is None:
+            raise ValueError("sft_flow needs the batch's sft_guidance_scale, which the engine ran the model at.")
+        loss, metrics = self.compute_loss(
+            prediction=model_output["prediction"],
+            target={"video": data["video_target"], "audio": data["audio_target"]},
+            time_weight=data["time_weight"],
+            guidance_scale=float(guidance_scale),
+            modality_weights={"video": 1.0, "audio": config.diffusion_loss.audio_weight},
+            uncond_prediction=model_output.get("uncond_prediction"),
+        )
+        return DiffusionLossResult(loss=loss, metrics=metrics, add_loss_metric=True)
+
+
 @register_diffusion_loss("dual_grpo")
 class DualGRPOLoss(DiffusionLossFn):
     """Dispatch DualGRPO by forward type: token PPO for AR, FlowGRPO for DiT.
