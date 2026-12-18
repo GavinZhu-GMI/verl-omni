@@ -669,7 +669,7 @@ def h3_sample_model_inputs(
         layout: The sample's packed layout, as ``build_layout_from_meta`` returns it.
         video_rows: ``(1, condition + target rows, width)``, condition rows first; ``audio_rows`` likewise.
         encoder_hidden_states: ``(1, text tokens, text_dim)``, cut to the sample's prompt length.
-        video_timestep: H3's data-fraction timestep t = 1 - sigma, as ``h3_dit_timestep`` returns it; so are
+        video_timestep: H3's data-fraction timestep t = 1 - sigma; so are
             ``audio_timestep`` and the two condition-row timesteps.
     """
     position_ids, token_tags, video_indices, audio_indices, text_indices, num_cond_video, num_cond_audio = layout

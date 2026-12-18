@@ -114,10 +114,12 @@ def test_initial_noise_is_standard_gaussian_fp32_rows_of_the_row_geometry():
 
 
 def test_video_and_audio_sigmas_reach_the_dit_separately_per_sample():
-    """Every target video row runs at t(a) and every audio row at t(b), t from ``h3_dit_timestep``."""
+    """Every target video row runs at t(a) and every audio row at t(b). As pdmd's DiffSynth ``model_fn``
+    (``minimax_h3_audio_video.py:968``): ``t = 1.0 - float(timestep) / 1000`` in double on the FP32
+    ``timestep = 1000 * sigma``, then an FP32 row time."""
     module = tiny_h3()
     calls = _record_dit_calls(module)
-    sigmas = {"video": torch.tensor([0.9, 0.3]), "audio": torch.tensor([0.4, 0.75])}
+    sigmas = {"video": torch.tensor([0.9, 0.3]), "audio": torch.tensor([0.4, 0.85])}
 
     _predict(module, micro_batch(), sigmas)
 
@@ -128,11 +130,16 @@ def test_video_and_audio_sigmas_reach_the_dit_separately_per_sample():
         audio_t = row_timesteps[call["audio_indices"]].unique()
         assert video_t.numel() == 1 and audio_t.numel() == 1
         seen.add((video_t.item(), audio_t.item()))
-    expected = {
-        (h3_dit_timestep(sigmas["video"][index] * 1000).item(), h3_dit_timestep(sigmas["audio"][index] * 1000).item())
-        for index in range(2)
-    }
+
+    def double_time(sigma: torch.Tensor) -> float:
+        return torch.tensor(1.0 - float(sigma * 1000) / 1000, dtype=torch.float32).item()
+
+    expected = {(double_time(sigmas["video"][index]), double_time(sigmas["audio"][index])) for index in range(2)}
     assert seen == expected
+    for stream, stream_sigmas in sigmas.items():
+        assert any(h3_dit_timestep(sigma * 1000).item() != double_time(sigma) for sigma in stream_sigmas), (
+            f"the {stream} sigmas must include one whose FP32 and double times differ"
+        )
 
 
 def test_each_role_runs_under_its_adapter_and_the_teacher_is_the_base_model():

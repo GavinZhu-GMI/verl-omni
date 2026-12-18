@@ -28,7 +28,6 @@ from verl_omni.pipelines.minimax_h3_diffusion_nft.common import (
     AUDIO_ROW_WIDTH,
     VIDEO_ROW_WIDTH,
     build_layout_from_meta,
-    h3_dit_timestep,
     h3_sample_model_inputs,
     h3_target_velocities,
     h3_ulysses_forward,
@@ -178,8 +177,9 @@ class MiniMaxH3DMD2(DiffusionModelBase):
             )
         video, audio = latents["video"], latents["audio"]
         patch_t, patch_h, patch_w = (int(value) for value in module.config["patch_size"])
-        video_timesteps = h3_dit_timestep(sigmas["video"].float() * 1000).tolist()
-        audio_timesteps = h3_dit_timestep(sigmas["audio"].float() * 1000).tolist()
+        # DiffSynth's model_fn, which pdmd calls: t = 1.0 - float(timestep) / 1000 in double, on the FP32 1000 * sigma
+        video_timesteps = [1.0 - timestep / 1000.0 for timestep in (sigmas["video"].float() * 1000).tolist()]
+        audio_timesteps = [1.0 - timestep / 1000.0 for timestep in (sigmas["audio"].float() * 1000).tolist()]
         video_velocities, audio_velocities = [], []
         for index, (prompt_embeds, token_tags) in enumerate(
             zip(condition.prompt_embeds, condition.token_tags, strict=True)
