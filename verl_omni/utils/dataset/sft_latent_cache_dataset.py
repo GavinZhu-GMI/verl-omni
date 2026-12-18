@@ -18,7 +18,8 @@ The on-disk layout follows the prompt cache's (``prompt_cache_dataset.py``): ran
 rows name a safetensors ``shard`` and a ``key``; the shard holds the row's tensors under ``<key>/<field>``:
 
 - ``video_latents`` ``(video rows, video width)`` and ``audio_latents`` ``(audio rows, audio width)``, packed into
-  the DiT's rows, and ``latent_meta``, the pipeline's latent geometry;
+  the DiT's rows, and ``latent_meta`` ``(6,)``, the pipeline's latent geometry ``[video rows, audio rows, latent
+  frames, latent height, latent width, audio latents]``;
 - ``prompt_embeds`` ``(tokens, features)`` and ``prompt_token_tags`` ``(tokens,)``; ``negative_prompt_embeds`` and
   ``negative_prompt_token_tags`` for the uncond prompt;
 - for a row with keyframes, ``keyframe_latents`` ``(keyframes * rows per frame, video width)``, in the order of

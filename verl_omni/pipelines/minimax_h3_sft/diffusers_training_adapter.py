@@ -31,7 +31,6 @@ from vllm_omni.diffusion.models.minimax_h3.packed_tokens import (
 
 from verl_omni.pipelines.minimax_h3_diffusion_nft.common import (
     build_layout_from_meta,
-    h3_dit_timestep,
     h3_sample_model_inputs,
     h3_target_velocities,
     h3_ulysses_forward,
@@ -233,9 +232,9 @@ class MiniMaxH3SFT(DiffusionModelBase):
             video_noise = _patchify(video_noise).to(device=video.device, dtype=video.dtype)
             audio_noise = minimax_h3_pack_audio_latent(audio_noise).reshape(audio.shape[1:])
             audio_noise = audio_noise.to(device=audio.device, dtype=audio.dtype)
-            sigma = sigma_grid[step].to(video.device)
-            sigmas.append(sigma)
+            sigmas.append(sigma_grid[step])
             weights.append(weight_grid[step])
+            sigma = float(sigma_grid[step])  # a 0-d tensor would round to the latents' BF16; DiffSynth mixes at FP32
             noisy_video.append((1 - sigma) * video[index] + sigma * video_noise)
             noisy_audio.append((1 - sigma) * audio[index] + sigma * audio_noise)
             target_video.append(video_noise - video[index])
@@ -243,7 +242,7 @@ class MiniMaxH3SFT(DiffusionModelBase):
         return H3SFTInputs(
             noisy={"video": torch.stack(noisy_video), "audio": torch.stack(noisy_audio)},
             targets={"video": torch.stack(target_video), "audio": torch.stack(target_audio)},
-            sigmas=torch.stack(sigmas),
+            sigmas=torch.stack(sigmas).to(video.device),
             time_weight=torch.stack(weights).to(video.device),
             prompt=prompt,
             negative=negative,
@@ -257,7 +256,8 @@ class MiniMaxH3SFT(DiffusionModelBase):
         """Run the DiT once per sample on its noised rows, keyframe anchor rows first, under its prompt or, with
         ``negative``, its uncond prompt.
 
-        Video and audio run at ``t = h3_dit_timestep(1000 * sigma)``, anchor rows at ``max(t, 0.999)``.
+        Video and audio run at DiffSynth's ``t = 1 - timestep / 1000``, computed in double on the FP32
+        ``timestep = 1000 * sigma``; anchor rows at ``max(t, 0.999)``.
 
         Returns:
             The velocities ``z - x0`` of the target rows, with ``inputs.noisy``'s keys and shapes.
@@ -271,7 +271,7 @@ class MiniMaxH3SFT(DiffusionModelBase):
                 "An uncond prediction needs uncond embeddings; build the inputs at sft_guidance_scale > 1."
             )
         patch_t, patch_h, patch_w = (int(value) for value in module.config["patch_size"])
-        timesteps = h3_dit_timestep(inputs.sigmas.float() * 1000).tolist()
+        timesteps = [1.0 - timestep / 1000.0 for timestep in (inputs.sigmas.float() * 1000).tolist()]
         video_velocities, audio_velocities = [], []
         for index, (prompt_embeds, token_tags) in enumerate(prompts):
             layout = build_layout_from_meta(

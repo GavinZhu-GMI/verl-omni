@@ -112,8 +112,55 @@ def test_each_sample_draws_one_index_shared_by_its_video_and_audio():
     assert indices[0] != indices[1], "the fixture seeds must draw two different indices"
 
 
+def _bf16_row(seed: int) -> dict[str, torch.Tensor]:
+    row = sft_row(seed=seed)
+    return {**row, "video_latents": row["video_latents"].bfloat16(), "audio_latents": row["audio_latents"].bfloat16()}
+
+
+def test_bf16_latents_are_noised_at_the_fp32_sigma():
+    """``flow_match.py:409-415``: DiffSynth's sigma is a CPU FP32 scalar, which a CUDA kernel reads at FP32 against
+    BF16 latents (a Python float does the same on any device); a 0-d tensor sigma would be rounded to BF16 first."""
+    rows = [_bf16_row(seed) for seed in (1, 2)]
+    seeds = (11, 12)
+    inputs = _adapter().sft_inputs(micro_batch(rows), _generators(seeds), guidance_scale=1.0)
+    sigmas, _ = reference_grid()
+    for sample, (row, seed) in enumerate(zip(rows, seeds, strict=True)):
+        index, video_noise, audio_noise = _reference_draw(seed)
+        sigma = float(sigmas[index])
+        assert torch.tensor(sigma).bfloat16().item() != sigma, "the fixture sigma must not be exact in BF16"
+        video, audio = row["video_latents"], row["audio_latents"]
+        expected_video = (1 - sigma) * video + sigma * video_noise.bfloat16()
+        expected_audio = (1 - sigma) * audio + sigma * audio_noise.bfloat16()
+        torch.testing.assert_close(inputs.noisy["video"][sample], expected_video, rtol=0, atol=0)
+        torch.testing.assert_close(inputs.noisy["audio"][sample], expected_audio, rtol=0, atol=0)
+
+
+def test_the_dit_time_is_one_minus_the_fp32_timestep_over_1000_in_double():
+    """``loss.py:71`` and ``minimax_h3_audio_video.py:968``: ``t = 1.0 - float(timestep) / 1000`` in double on the
+    FP32 ``timestep = 1000 * sigma``, then an FP32 row time, as are the anchor rows' ``max(t, 0.999)`` (``:1008``)."""
+    module = tiny_h3()
+    calls = _record_dit_calls(module)
+    seeds = tuple(range(21, 29))
+    rows = [sft_row((0, -1), seed=seed) for seed in seeds]
+    adapter = _adapter()
+    inputs = adapter.sft_inputs(micro_batch(rows), _generators(seeds), guidance_scale=1.0)
+    with torch.no_grad():
+        adapter.sft_predict(module, inputs, negative=False)
+    sigmas, _ = reference_grid()
+    fp32_path_differs = False
+    for call, seed in zip(calls, seeds, strict=True):
+        index, _, _ = _reference_draw(seed)
+        timestep = sigmas[index] * 1000  # FP32, as DiffSynth's scheduler.timesteps
+        t = 1.0 - float(timestep) / 1000
+        expected = torch.tensor(sorted({t, max(t, 0.999)}), dtype=torch.float32)
+        torch.testing.assert_close(call["timestep"], expected, rtol=0, atol=0)
+        fp32_path_differs |= (1 - timestep / 1000).item() != torch.tensor(t, dtype=torch.float32).item()
+    assert fp32_path_differs, "the fixture seeds must include a sigma whose FP32 and double times differ"
+
+
 def test_the_dit_runs_at_one_minus_sigma_for_video_and_audio_of_each_sample():
-    """``h3_dit_timestep(1000 * sigma)``: H3's data-fraction time ``1 - sigma``, the same for both streams."""
+    """``minimax_h3_audio_video.py:968``: H3's data-fraction time ``t = 1 - timestep / 1000``, the same for both
+    streams."""
     module = tiny_h3()
     calls = _record_dit_calls(module)
     batch = micro_batch([sft_row(seed=1), sft_row(seed=2)])
