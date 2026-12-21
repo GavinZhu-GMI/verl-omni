@@ -24,6 +24,7 @@ from typing import Optional
 import torch
 from diffusers import ModelMixin
 from tensordict import TensorDict
+from verl.utils.torch_dtypes import PrecisionType
 from vllm_omni.diffusion.models.minimax_h3.packed_tokens import (
     minimax_h3_pack_audio_latent,
     minimax_h3_patchify_video_latent,
@@ -140,9 +141,21 @@ class MiniMaxH3SFT(DiffusionModelBase):
 
     @classmethod
     def validate_lora_config(cls, model_config: DiffusionModelConfig) -> None:
-        """Reject LoRA targets the H3 weight export cannot map."""
+        """Reject LoRA targets the H3 weight export cannot map, and LoRA masters other than fp32.
+
+        The adapters train as fp32 masters that compute in bf16, as pdmd's do
+        (https://github.com/ZeamoxWang/pdmd at 6b6e106, ``src/pdmd/adapters.py:16-27``).
+
+        Raises:
+            ValueError: The targets are not an explicit list of mappable H3 modules, or ``lora_dtype`` is not a
+                spelling of fp32, or is unset.
+        """
         if model_config.lora_rank > 0:
             validate_lora_target_modules(model_config.target_modules)
+            if not PrecisionType.is_fp32(model_config.lora_dtype):
+                raise ValueError(
+                    f"MiniMax H3 SFT trains fp32 LoRA masters; set lora_dtype=fp32, got {model_config.lora_dtype!r}."
+                )
 
     @classmethod
     def preserve_fp32_modules(cls) -> bool:

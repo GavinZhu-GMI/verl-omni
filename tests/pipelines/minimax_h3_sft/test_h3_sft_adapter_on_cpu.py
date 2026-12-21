@@ -19,10 +19,12 @@ for its video and audio sigmas), ``diffusion/flow_match.py:409-419`` (``x_t`` an
 rows at time ``max(t_video, 0.999)``).
 """
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 import torch
+from verl.utils.torch_dtypes import BFLOAT_LIST, FLOAT_LIST, HALF_LIST
 from vllm_omni.diffusion.models.minimax_h3.packed_tokens import (
     minimax_h3_pack_audio_latent,
     minimax_h3_patchify_video_latent,
@@ -40,6 +42,7 @@ from tests.pipelines.minimax_h3_sft.h3_sft_fixtures import (
     sft_row,
     tiny_h3,
 )
+from verl_omni.pipelines.minimax_h3_diffusion_nft.common import H3_LORA_TARGETS
 from verl_omni.pipelines.model_base import DiffusionModelBase
 
 _, AUDIO_ROWS, FRAMES, HEIGHT, WIDTH, AUDIO_T = LATENT_META
@@ -290,3 +293,18 @@ def test_a_ref2va_reference_block_is_refused_by_name(key):
     batch = micro_batch([sft_row(seed=1)])
     batch[key] = torch.zeros(1, 1, dtype=torch.long)
     _refused(batch, key)
+
+
+def _lora_config(lora_dtype) -> SimpleNamespace:
+    return SimpleNamespace(lora_rank=4, target_modules=sorted(H3_LORA_TARGETS), lora_dtype=lora_dtype)
+
+
+@pytest.mark.parametrize("lora_dtype", [None, "mixed", *BFLOAT_LIST, *HALF_LIST], ids=str)
+def test_a_lora_dtype_other_than_fp32_is_refused_by_name(lora_dtype):
+    with pytest.raises(ValueError, match="lora_dtype"):
+        _adapter().validate_lora_config(_lora_config(lora_dtype))
+
+
+@pytest.mark.parametrize("lora_dtype", FLOAT_LIST, ids=str)
+def test_every_spelling_verl_maps_to_fp32_is_accepted(lora_dtype):
+    _adapter().validate_lora_config(_lora_config(lora_dtype))
